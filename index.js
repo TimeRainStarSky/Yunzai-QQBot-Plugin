@@ -629,6 +629,17 @@ const adapter = new (class QQBotAdapter {
     return messages
   }
 
+  hasImage(msg) {
+    for (const i of Array.isArray(msg) ? msg : [msg]) {
+      if (typeof i !== "object") continue
+      if (i.type === "image") return true
+      if (i.type === "node" && Array.isArray(i.data))
+        for (const node of i.data)
+          if (node.message && this.hasImage(node.message)) return true
+    }
+    return false
+  }
+
   async sendMsg(data, send, msg) {
     const rets = { message_id: [], data: [], error: [] }
     let msgs
@@ -649,7 +660,8 @@ const adapter = new (class QQBotAdapter {
         }
     }
 
-    if (!config.markdown[data.self_id] || config.markdown[data.self_id] === "raw")
+    if (this.hasImage(msg)) msgs = await this.makeMsg(data, msg)
+    else if (!config.markdown[data.self_id] || config.markdown[data.self_id] === "raw")
       msgs = await this.makeRawMarkdownMsg(data, msg, true)
     else if (config.markdown[data.self_id] === "legacy") msgs = await this.makeMsg(data, msg)
     else if (config.markdown[data.self_id] === "inline")
