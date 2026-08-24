@@ -261,7 +261,7 @@ const adapter = new (class QQBotAdapter {
     return msgs.join("\n")
   }
 
-  async makeRawMarkdownMsg(data, msg, keyboard, nested) {
+  async makeRawMarkdownMsg(data, msg, keyboard, source) {
     const messages = [],
       button = []
     let content = "",
@@ -311,7 +311,7 @@ const adapter = new (class QQBotAdapter {
           continue
         case "node":
           for (const { message } of i.data)
-            messages.push(...(await this.makeRawMarkdownMsg(data, message, keyboard, true)))
+            messages.push(...(await this.makeRawMarkdownMsg(data, message, keyboard)))
           continue
         case "raw":
           messages.push(Array.isArray(i.data) ? i.data : [i.data])
@@ -332,14 +332,18 @@ const adapter = new (class QQBotAdapter {
         messages.push([{ type: "markdown", content: " " }, ...button.splice(0, 5)])
     }
 
-    if (!reply && !nested && Date.now() / 1000 - data.time < 300)
-      reply = segment.reply(data.message_id)
-    if (reply) {
-      if (reply.id.startsWith("event_"))
-        reply = { type: "reply", event_id: reply.id.replace(/^event_/, "") }
-      for (const i in messages) {
-        if (Array.isArray(messages[i])) messages[i].unshift(reply)
-        else messages[i] = [reply, messages[i]]
+    if (source) {
+      if (!reply && Date.now() / 1000 - data.time < 300) reply = segment.reply(data.message_id)
+      if (reply) {
+        if (reply.id.startsWith("event_")) {
+          reply = { type: "reply", event_id: reply.id.replace(/^event_/, "") }
+          for (const i in messages) {
+            if (Array.isArray(messages[i])) messages[i].unshift(reply)
+            else messages[i] = [reply, messages[i]]
+          }
+        } else {
+          source.id = reply.id
+        }
       }
     }
     return messages
@@ -410,7 +414,7 @@ const adapter = new (class QQBotAdapter {
     return template
   }
 
-  async makeMarkdownMsg(data, msg, nested) {
+  async makeMarkdownMsg(data, msg, source) {
     const messages = [],
       templates = [[]]
     let content = "",
@@ -468,7 +472,7 @@ const adapter = new (class QQBotAdapter {
           continue
         case "node":
           for (const { message } of i.data)
-            messages.push(...(await this.makeMarkdownMsg(data, message, true)))
+            messages.push(...(await this.makeMarkdownMsg(data, message)))
           continue
         case "raw":
           messages.push(Array.isArray(i.data) ? i.data : [i.data])
@@ -488,15 +492,15 @@ const adapter = new (class QQBotAdapter {
     if (content) template.push(content)
     messages.push(...this.makeMarkdownTemplate(data, templates))
 
-    if (!reply && !nested && Date.now() / 1000 - data.time < 300)
-      reply = segment.reply(data.message_id)
-    if (reply)
-      for (const i of messages)
-        i.unshift(
-          reply.id.startsWith("event_")
-            ? { type: "reply", event_id: reply.id.replace(/^event_/, "") }
-            : reply,
-        )
+    if (source) {
+      if (!reply && Date.now() / 1000 - data.time < 300) reply = segment.reply(data.message_id)
+      if (reply) {
+        if (reply.id.startsWith("event_"))
+          for (const i of messages)
+            i.unshift({ type: "reply", event_id: reply.id.replace(/^event_/, "") })
+        else source.id = reply.id
+      }
+    }
     return messages
   }
 
@@ -528,7 +532,7 @@ const adapter = new (class QQBotAdapter {
     }
   }
 
-  async makeMsg(data, msg, nested) {
+  async makeMsg(data, msg, source) {
     const messages = [],
       button = []
     let message = [],
@@ -576,8 +580,7 @@ const adapter = new (class QQBotAdapter {
           //button.push(...this.makeButtons(data, i.data))
           continue
         case "node":
-          for (const { message } of i.data)
-            messages.push(...(await this.makeMsg(data, message, true)))
+          for (const { message } of i.data) messages.push(...(await this.makeMsg(data, message)))
           continue
         case "raw":
           if (Array.isArray(i.data)) {
@@ -617,27 +620,29 @@ const adapter = new (class QQBotAdapter {
         },
       ])
 
-    if (!reply && !nested && Date.now() / 1000 - data.time < 300)
-      reply = segment.reply(data.message_id)
-    if (reply)
-      for (const i of messages)
-        i.unshift(
-          reply.id.startsWith("event_")
-            ? { type: "reply", event_id: reply.id.replace(/^event_/, "") }
-            : reply,
-        )
+    if (source) {
+      if (reply)
+        for (const i of messages)
+          i.unshift(
+            reply.id.startsWith("event_")
+              ? { type: "reply", event_id: reply.id.replace(/^event_/, "") }
+              : reply,
+          )
+      else if (Date.now() / 1000 - data.time < 300) source.id = data.message_id
+    }
     return messages
   }
 
   async sendMsg(data, send, msg) {
-    const rets = { message_id: [], data: [], error: [] }
+    const rets = { message_id: [], data: [], error: [] },
+      source = {}
     let msgs
 
     const sendMsg = async () => {
       for (const i of msgs)
         try {
           Bot.makeLog("debug", ["发送消息", i], data.self_id)
-          const ret = await send(i)
+          const ret = await send(i, source)
           Bot.makeLog("debug", ["发送消息返回", ret], data.self_id)
 
           rets.data.push(ret)
@@ -650,14 +655,15 @@ const adapter = new (class QQBotAdapter {
     }
 
     if (!config.markdown[data.self_id] || config.markdown[data.self_id] === "raw")
-      msgs = await this.makeRawMarkdownMsg(data, msg, true)
-    else if (config.markdown[data.self_id] === "legacy") msgs = await this.makeMsg(data, msg)
+      msgs = await this.makeRawMarkdownMsg(data, msg, true, source)
+    else if (config.markdown[data.self_id] === "legacy")
+      msgs = await this.makeMsg(data, msg, source)
     else if (config.markdown[data.self_id] === "inline")
-      msgs = await this.makeRawMarkdownMsg(data, msg)
-    else msgs = await this.makeMarkdownMsg(data, msg)
+      msgs = await this.makeRawMarkdownMsg(data, msg, false, source)
+    else msgs = await this.makeMarkdownMsg(data, msg, source)
 
     if ((await sendMsg()) === false) {
-      msgs = await this.makeMsg(data, msg)
+      msgs = await this.makeMsg(data, msg, source)
       await sendMsg()
     }
 
@@ -666,11 +672,19 @@ const adapter = new (class QQBotAdapter {
   }
 
   sendFriendMsg(data, msg) {
-    return this.sendMsg(data, msg => data.bot.sdk.sendPrivateMessage(data.user_id, msg), msg)
+    return this.sendMsg(
+      data,
+      (msg, source) => data.bot.sdk.sendPrivateMessage(data.user_id, msg, source),
+      msg,
+    )
   }
 
   sendGroupMsg(data, msg) {
-    return this.sendMsg(data, msg => data.bot.sdk.sendGroupMessage(data.group_id, msg), msg)
+    return this.sendMsg(
+      data,
+      (msg, source) => data.bot.sdk.sendGroupMessage(data.group_id, msg, source),
+      msg,
+    )
   }
 
   async makeGuildMsg(data, msg, nested) {
